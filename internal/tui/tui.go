@@ -63,7 +63,8 @@ type Model struct {
 	cancel context.CancelFunc
 
 	serverName string
-	dir        string // where this account's snapshots are
+	route      media.Route // where the server was last found
+	dir        string      // where this account's snapshots are
 	sections   []media.Section
 	libs       []*library.Library
 	savedRev   map[string]int
@@ -111,9 +112,11 @@ type syncJob struct {
 type (
 	tickMsg     time.Time
 	playerMsg   struct{}
+	stepMsg     int // asked for in mpv's window
 	sectionsMsg struct {
 		conn     int
 		name     string
+		route    media.Route
 		sections []media.Section
 		err      error
 	}
@@ -148,7 +151,19 @@ func New(cfg config.Config, p *player.Player, connect func(config.Config) media.
 }
 
 // Connect is the usual connect function.
-func Connect(cfg config.Config) media.Backend { return plex.New(cfg.ServerURL, cfg.PlexToken) }
+func Connect(cfg config.Config) media.Backend {
+	if !cfg.Roams() {
+		return plex.New(cfg.ServerURL, cfg.PlexToken)
+	}
+	s := plex.Server{ID: cfg.ServerID, Token: cfg.PlexToken}
+	for _, u := range cfg.ServerAddresses {
+		s.Routes = append(s.Routes, media.Route{URL: u})
+	}
+	for _, u := range cfg.ServerRelays {
+		s.Routes = append(s.Routes, media.Route{URL: u, Relay: true})
+	}
+	return s.Client()
+}
 
 // open (re)connects with the current config, showing what's on disk.
 func (m *Model) open() {
@@ -158,14 +173,15 @@ func (m *Model) open() {
 	m.ctx, m.cancel = context.WithCancel(context.Background())
 	m.conn++
 	m.backend, m.libs, m.sections, m.serverName = nil, nil, nil, ""
+	m.route = media.Route{}
 	m.connErr, m.syncErr, m.syncQueue, m.syncing = nil, nil, nil, nil
 	m.checking, m.checked, m.checkedAt = false, false, time.Time{}
 	m.frames = m.frames[:1]
 	m.savedRev, m.saving = map[string]int{}, false
 	if m.cfg.IsValid() {
 		m.backend = m.connect(m.cfg)
-		imgcache.SetNamespace(m.cfg.ServerURL)
-		if dir, err := library.Dir(m.cfg.ServerURL, m.cfg.PlexToken); err == nil {
+		imgcache.SetNamespace(m.cfg.ServerKey())
+		if dir, err := library.Dir(m.cfg.ServerKey(), m.cfg.PlexToken); err == nil {
 			m.dir = dir
 			m.libs = library.LoadAll(dir)
 			for _, l := range m.libs {
@@ -194,13 +210,17 @@ func (m *Model) reconnect() tea.Cmd {
 }
 
 func (m *Model) Init() tea.Cmd {
-	return tea.Batch(tick(), m.waitPlayer(), m.check(), picture.QueryKittySupport())
+	return tea.Batch(tick(), m.waitPlayer(), m.waitStep(), m.check(), picture.QueryKittySupport())
 }
 
 func tick() tea.Cmd { return tea.Tick(time.Second, func(t time.Time) tea.Msg { return tickMsg(t) }) }
 
 func (m *Model) waitPlayer() tea.Cmd {
 	return func() tea.Msg { <-m.player.Changes(); return playerMsg{} }
+}
+
+func (m *Model) waitStep() tea.Cmd {
+	return func() tea.Msg { return stepMsg(<-m.player.Steps()) }
 }
 
 // check asks the server for its libraries, to find which need a sync.
@@ -213,12 +233,15 @@ func (m *Model) check() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(parent, checkTimeout)
 		defer cancel()
-		secs, err := b.Sections(ctx)
-		name := ""
-		if err == nil {
-			name, _ = b.ServerName(ctx)
+		msg := sectionsMsg{conn: conn}
+		if msg.err = b.Locate(ctx); msg.err != nil {
+			return msg
 		}
-		return sectionsMsg{conn, name, secs, err}
+		if msg.sections, msg.err = b.Sections(ctx); msg.err == nil {
+			msg.name, _ = b.ServerName(ctx)
+		}
+		msg.route = b.Route()
+		return msg
 	}
 }
 
@@ -231,6 +254,10 @@ func (m *Model) applySections(msg sectionsMsg) tea.Cmd {
 	if msg.name != "" {
 		m.serverName = msg.name
 	}
+	if msg.route.Relay && !m.route.Relay {
+		m.say("connected through Plex's relay, which limits quality")
+	}
+	m.route = msg.route
 	first := !m.checked
 	m.checked = true
 	m.sections = msg.sections
@@ -442,6 +469,8 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 		return nil
 	case playerMsg:
 		return tea.Batch(m.waitPlayer(), m.playerChanged(), m.wantArt())
+	case stepMsg:
+		return tea.Batch(m.waitStep(), m.step(int(msg)))
 	case detailMsg:
 		return m.applyDetail(msg)
 	case freshMsg:

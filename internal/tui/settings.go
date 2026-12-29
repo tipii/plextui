@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/textinput"
@@ -39,6 +40,8 @@ var settingList = []setting{
 	{name: "Opens on", cycle: []string{"home", "library"}, text: func(c *config.Config) *string { return &c.Home }},
 	{name: "Posters", flag: func(c *config.Config) **bool { return &c.Images }},
 	{name: "Play next episode", note: "go on by itself when one ends", flag: func(c *config.Config) **bool { return &c.Autoplay }},
+	{name: "Intros and credits", note: "ask: S skips them; auto: they're skipped; off", cycle: []string{"ask", "auto", "off"},
+		text: func(c *config.Config) *string { return &c.SkipIntros }},
 	{name: "Save progress", note: "resume points and watched state, on the server", flag: func(c *config.Config) **bool { return &c.ReportPlayback }},
 	{name: "Audio language", note: "original, or codes in order of preference, e.g. fr,en", text: func(c *config.Config) *string { return &c.AudioLang }},
 	{name: "Subtitle language", note: "codes in order of preference, e.g. fr,en", text: func(c *config.Config) *string { return &c.SubLang }},
@@ -89,11 +92,8 @@ func (m *Model) settingsKey(msg tea.KeyPressMsg) tea.Cmd {
 			m.saveConfig()
 		case cur.cycle != nil:
 			p := cur.text(&m.cfg)
-			if *p == cur.cycle[1] {
-				*p = cur.cycle[0]
-			} else {
-				*p = cur.cycle[1]
-			}
+			// Not set, or nonsense, counts as the first.
+			*p = cur.cycle[(max(slices.Index(cur.cycle, *p), 0)+1)%len(cur.cycle)]
 			m.saveConfig()
 		default:
 			s.editing = true
@@ -132,6 +132,9 @@ func (m *Model) commitSetting(cur setting, v string) tea.Cmd {
 		return nil
 	}
 	*cur.text(&m.cfg) = v
+	if cur.name == "Server URL" && !m.cfg.Roams() { // the old server's
+		m.cfg.ServerID, m.cfg.ServerAddresses, m.cfg.ServerRelays = "", nil, nil
+	}
 	s.editing, s.err = false, nil
 	m.saveConfig()
 	p, args := m.player, strings.Fields(m.cfg.MpvArgs)
@@ -165,7 +168,7 @@ func (m *Model) settingsView() string {
 			if f.secret && val != "" {
 				val = strings.Repeat("•", 12)
 			}
-			if val == "" && f.cycle != nil {
+			if f.cycle != nil && !slices.Contains(f.cycle, val) {
 				val = f.cycle[0]
 			}
 			if val == "" {
@@ -178,6 +181,13 @@ func (m *Model) settingsView() string {
 		} else if i == s.cursor && f.note != "" {
 			out = append(out, "    "+faintStyle.Render(f.note))
 		}
+	}
+	if m.route.URL != "" && m.route.URL != m.cfg.ServerURL {
+		how := ""
+		if m.route.Relay {
+			how = faintStyle.Render("  (Plex's relay)")
+		}
+		out = append(out, "", "  Connected at        "+m.route.URL+how)
 	}
 	out = append(out, "", headerStyle.Render("Libraries"))
 	for _, l := range m.libs {

@@ -81,6 +81,22 @@ type Detail struct {
 	Versions  []Version
 	Countries []string // of origin
 	Trailer   string   // rating key of the trailer, "" if none
+	Markers   []Marker // in order
+}
+
+// Marker is a stretch the server has recognized as an intro or credits. A
+// film can have several credits, with a scene in between.
+type Marker struct {
+	Credits    bool // else an intro
+	Start, End time.Duration
+	Final      bool // nothing comes after it
+}
+
+// Route is an address a server can be reached at.
+type Route struct {
+	URL string
+	// Relay means it goes through Plex's servers, which limit the bitrate.
+	Relay bool
 }
 
 // Version is one copy of an item (a 4K and a 1080p file, say).
@@ -123,6 +139,11 @@ type Stream struct {
 
 // Backend is the server as the snapshot and the UI see it.
 type Backend interface {
+	// Locate moves to the best address the server answers at just now.
+	// The others move by themselves, but only when they have to.
+	Locate(ctx context.Context) error
+	// Route is the address in use.
+	Route() Route
 	ServerName(ctx context.Context) (string, error)
 	Sections(ctx context.Context) ([]Section, error)
 	// Items returns every item of a kind in a section, or an error: never

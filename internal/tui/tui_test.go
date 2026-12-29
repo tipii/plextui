@@ -16,6 +16,7 @@ import (
 
 	"github.com/tipii/plextui/internal/config"
 	"github.com/tipii/plextui/internal/library"
+	"github.com/tipii/plextui/internal/media"
 	"github.com/tipii/plextui/internal/player"
 	"github.com/tipii/plextui/internal/plextest"
 )
@@ -277,6 +278,68 @@ func TestPlayback(t *testing.T) {
 	log := locked(srv, func() []string { return slices.Clone(srv.Timeline) })
 	if last := log[len(log)-1]; !strings.Contains(last, "stopped") {
 		t.Errorf("quitting left the server with %q", last)
+	}
+}
+
+func TestSkippingAndSteps(t *testing.T) {
+	if err := player.Available(); err != nil {
+		t.Skip(err)
+	}
+	settle = 20 * time.Millisecond
+	srv := plextest.New()
+	srv.Items["2013"].Offset = 1000
+	srv.Items["100"].Markers = []plextest.Marker{{Type: "credits", Start: 1000, End: 20000, Final: true}}
+	a := start(t, srv)
+	a.synced()
+	a.press(",", "jjjjjj")
+	a.wants("Intros and credits  ask")
+	a.press("esc", "S")
+	a.wants("nothing to skip")
+
+	playing := func(key string) func() bool {
+		return func() bool {
+			st := a.m.player.State()
+			return a.m.np != nil && a.m.np.item.Key == key && st.ID == a.m.np.id && st.Duration > 0
+		}
+	}
+	a.m.jump("2013")
+	a.press("P") // the show's next is its first
+	a.until("the first episode", playing("2011"))
+	a.send(stepMsg(-1))
+	a.wants("no other episode that way")
+	a.send(stepMsg(1))
+	a.until("the second episode", playing("2012"))
+	a.send(stepMsg(1))
+	a.until("the third episode", playing("2013"))
+	a.until("the offer", func() bool { return strings.Contains(a.screen(), "S: skip the intro") })
+	a.press("S")
+	a.until("the skip", func() bool { return a.m.player.State().Position > 8900*time.Millisecond })
+	if strings.Contains(a.screen(), "S: skip") {
+		t.Error("still offers it")
+	}
+
+	// By itself, up to and into the next episode.
+	a.press(",", "enter", "esc")
+	if a.m.cfg.SkipIntros != "auto" {
+		t.Fatalf("the setting is %q", a.m.cfg.SkipIntros)
+	}
+	a.press("n")
+	a.until("the fourth episode, past its intro", func() bool { return playing("2014")() && a.m.player.State().Position > 8900*time.Millisecond })
+	_ = a.m.player.Seek(8 * time.Second)
+	a.until("the fifth episode", playing("2015"))
+	a.until("the play to be recorded", func() bool { _, it, _ := a.m.find("2014"); return it.Watched() })
+
+	// Nothing comes after a film: mpv isn't closed without asking.
+	a.m.jump("100")
+	a.press("enter")
+	a.until("the film's credits", func() bool { return playing("100")() && a.m.player.State().Skip == "the credits" })
+	a.press("S")
+	a.until("the end", func() bool { return a.m.np == nil })
+	a.until("the film to count", func() bool { _, it, _ := a.m.find("100"); return it.Watched() })
+
+	a.press(",", "enter", "esc")
+	if d := (&media.Detail{Markers: []media.Marker{{End: time.Minute}}}); a.m.cfg.SkipIntros != "off" || a.m.skips(d) != nil {
+		t.Errorf("%q still skips", a.m.cfg.SkipIntros)
 	}
 }
 

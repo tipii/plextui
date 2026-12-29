@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -39,6 +40,16 @@ type File struct {
 	Audio     int      // the audio track, counting from 1; 0 lets mpv choose
 	SubLangs  []string // preferred subtitle languages, best first
 	Subtitles []Subtitle
+	Skips     []Skip
+}
+
+// Skip is a stretch that can be skipped.
+type Skip struct {
+	Name     string // "the intro"
+	From, To time.Duration
+	// Auto skips it without asking, the first time it comes up. Going
+	// back into it is taken as wanting to see it.
+	Auto bool
 }
 
 // Subtitle is an external subtitle file.
@@ -61,12 +72,14 @@ type State struct {
 	Err       string
 	AudioLang string
 	SubLang   string // "" when no subtitles are showing
+	Skip      string // name of what Skip would skip just now, "" for nothing
 }
 
 // Player owns the mpv process.
 type Player struct {
 	extraArgs []string
 	changes   chan struct{}
+	steps     chan int
 
 	playMu sync.Mutex // serializes Play and Close
 
@@ -78,6 +91,8 @@ type Player struct {
 	entry   int64      // mpv's id for the current file, once it has answered
 	loaded  bool       // the current file has started
 	subs    []Subtitle // to add once the current file is open
+	skips   []Skip     // the current file's
+	skip    int        // which of them the position is in, -1 for none
 }
 
 // process is one mpv run.
@@ -91,7 +106,7 @@ type process struct {
 
 // New returns a Player that passes extraArgs to mpv. Nothing starts yet.
 func New(extraArgs ...string) *Player {
-	return &Player{extraArgs: extraArgs, changes: make(chan struct{}, 1), state: State{Volume: 100}}
+	return &Player{extraArgs: extraArgs, changes: make(chan struct{}, 1), steps: make(chan int, 1), skip: -1, state: State{Volume: 100}}
 }
 
 // SetArgs changes the extra mpv options, from the next time it starts.
@@ -129,6 +144,8 @@ func (p *Player) Play(id int, f File) error {
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.offer("")
+	p.skips, p.skip = slices.Clone(f.Skips), -1
 	p.state = State{ID: id, Position: f.Start, Volume: p.state.Volume, Muted: p.state.Muted}
 	p.entry, p.loaded, p.loadReq = 0, false, -1
 	p.subs = f.Subtitles
@@ -210,6 +227,12 @@ func (p *Player) start() (*process, error) {
 	}
 	p.mu.Lock()
 	p.proc = proc
+	// As with keys bound by an mpv script, the user's input.conf wins, and
+	// mpv's defaults don't.
+	for name, keys := range map[string]string{stepKeys: stepBindings, skipKeys: skipBindings} {
+		_ = p.write("define-section", name, keys, "default")
+	}
+	_ = p.write("enable-section", stepKeys, "allow-hide-cursor+allow-vo-dragging")
 	for i, prop := range []string{"time-pos", "duration", "pause", "paused-for-cache", "volume", "mute",
 		"current-tracks/audio/lang", "current-tracks/sub/lang"} {
 		_ = p.write("observe_property", i+1, prop)
@@ -246,6 +269,27 @@ func (p *Player) ToggleMute() error          { return p.command("cycle", "mute")
 func (p *Player) AddVolume(d float64) error {
 	return p.command("set_property", "volume", min(max(p.State().Volume+d, 0), 100))
 }
+
+// Skip goes to the end of what State.Skip names. It returns false if
+// there's nothing to skip.
+func (p *Player) Skip() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.state.Skip == "" {
+		return false
+	}
+	p.skipNow()
+	return true
+}
+
+// skipNow skips what's on offer. Caller holds mu.
+func (p *Player) skipNow() {
+	p.offer("")
+	_ = p.write("seek", p.skips[p.skip].To.Seconds(), "absolute+exact")
+}
+
+// Show puts a message up in mpv's window for a moment.
+func (p *Player) Show(text string) { _ = p.command("show-text", text, showFor.Milliseconds()) }
 
 // Stop closes mpv. The State keeps its position and reports no End: the
 // caller asked for it.
@@ -292,6 +336,17 @@ func (p *Player) State() State {
 // Changes fires, coalesced, when anything but the position changes.
 func (p *Player) Changes() <-chan struct{} { return p.changes }
 
+// Steps gives 1 when the next episode is asked for in mpv's window, and -1
+// for the previous one.
+func (p *Player) Steps() <-chan int { return p.steps }
+
+func (p *Player) step(delta int) {
+	select {
+	case p.steps <- delta:
+	default: // one is waiting already
+	}
+}
+
 func (p *Player) notify() {
 	select {
 	case p.changes <- struct{}{}:
@@ -307,6 +362,64 @@ type message struct {
 	FileError string          `json:"file_error"`
 	RequestID int             `json:"request_id"`
 	EntryID   int64           `json:"playlist_entry_id"`
+	Args      []string        `json:"args"`
+}
+
+// The keys that work in mpv's window besides its own: the ones mpv has for
+// moving in a playlist, and the ones plextui does. They come back to us as
+// client messages. S only counts while there's something to skip; it's
+// mpv's for a screenshot.
+const (
+	stepKeys     = "plextui"
+	stepBindings = "n script-message plextui next\n> script-message plextui next\nNEXT script-message plextui next\n" +
+		"p script-message plextui previous\n< script-message plextui previous\nPREV script-message plextui previous"
+	skipKeys     = "plextui-skip"
+	skipBindings = "S script-message plextui skip"
+
+	showFor  = 3 * time.Second
+	offerFor = 8 * time.Second
+	// tooLate is how near its end a stretch isn't worth skipping any more.
+	// A seek to the end may also land just short of it.
+	tooLate = time.Second
+)
+
+// offer says in mpv's window that S skips name, or takes that back if name
+// is empty. Caller holds mu.
+func (p *Player) offer(name string) {
+	if p.state.Skip == name {
+		return
+	}
+	p.state.Skip = name
+	if name == "" {
+		_ = p.write("disable-section", skipKeys)
+		_ = p.write("show-text", "", 1)
+	} else {
+		_ = p.write("enable-section", skipKeys, "allow-hide-cursor+allow-vo-dragging")
+		_ = p.write("show-text", "S: skip "+name, offerFor.Milliseconds())
+	}
+	p.notify()
+}
+
+// moved sees whether the position has come to something to skip, or left
+// it. Caller holds mu.
+func (p *Player) moved() {
+	in := slices.IndexFunc(p.skips, func(s Skip) bool { return p.state.Position >= s.From && p.state.Position < s.To-tooLate })
+	if in == p.skip {
+		return
+	}
+	p.skip = in
+	p.offer("")
+	if in < 0 {
+		return
+	}
+	s := &p.skips[in]
+	if !s.Auto {
+		p.offer(s.Name)
+		return
+	}
+	s.Auto = false
+	_ = p.write("seek", s.To.Seconds(), "absolute+exact")
+	_ = p.write("show-text", "Skipped "+s.Name, showFor.Milliseconds())
 }
 
 func (p *Player) read(proc *process) {
@@ -348,6 +461,20 @@ func (p *Player) handle(proc *process, m message) {
 	}
 	s := &p.state
 	switch m.Event {
+	case "client-message":
+		if len(m.Args) != 2 || m.Args[0] != "plextui" {
+			return
+		}
+		switch m.Args[1] {
+		case "skip":
+			if s.Skip != "" {
+				p.skipNow()
+			}
+		case "next":
+			p.step(1)
+		case "previous":
+			p.step(-1)
+		}
 	case "":
 		if m.RequestID != 0 && m.RequestID == p.loadReq {
 			var r struct {
@@ -387,6 +514,7 @@ func (p *Player) handle(proc *process, m message) {
 			return
 		}
 		p.loaded = false
+		p.offer("")
 		p.notify()
 	case "property-change":
 		switch m.Name {
@@ -410,6 +538,7 @@ func (p *Player) handle(proc *process, m message) {
 			switch m.Name {
 			case "time-pos":
 				seconds(m.Data, &s.Position)
+				p.moved()
 				return
 			case "duration":
 				seconds(m.Data, &s.Duration)

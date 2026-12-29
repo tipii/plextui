@@ -57,33 +57,55 @@ type Client struct {
 	// of posters can't starve the API calls a view is waiting on.
 	imageHTTP *http.Client
 	imageSem  chan struct{}
-	serverURL string
+	addr      address
 	token     string
 }
 
 var _ media.Backend = (*Client)(nil)
 
+// New is a client for a server with one address. See also Server.Client.
 func New(serverURL, token string) *Client {
 	return &Client{
 		http:      &http.Client{Timeout: 15 * time.Second},
 		pageHTTP:  &http.Client{},
 		imageHTTP: &http.Client{Timeout: 30 * time.Second, Transport: http.DefaultTransport.(*http.Transport).Clone()},
 		imageSem:  make(chan struct{}, 6),
-		serverURL: strings.TrimRight(serverURL, "/"),
+		addr:      address{at: media.Route{URL: strings.TrimRight(serverURL, "/")}, good: true},
 		token:     token,
 	}
 }
 
-func (c *Client) do(ctx context.Context, hc *http.Client, path string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.serverURL+path, nil)
-	if err != nil {
-		return nil, media.RedactErr(err)
+// get makes a request, to another of the server's addresses if the one in
+// use turns out to be gone.
+func (c *Client) get(ctx context.Context, hc *http.Client, path string) (*http.Response, error) {
+	for again := false; ; again = true {
+		route, err := c.addr.get(ctx)
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, route.URL+path, nil)
+		if err != nil {
+			return nil, media.RedactErr(err)
+		}
+		identify(req)
+		req.Header.Set("X-Plex-Token", c.token)
+		resp, err := hc.Do(req)
+		if err == nil {
+			return resp, nil
+		}
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			c.addr.lost(route)
+		}
+		if now, good := c.addr.current(); again || !unsent(err) || good && now == route {
+			return nil, media.RedactErr(err)
+		}
 	}
-	identify(req)
-	req.Header.Set("X-Plex-Token", c.token)
-	resp, err := hc.Do(req)
+}
+
+func (c *Client) do(ctx context.Context, hc *http.Client, path string) (*http.Response, error) {
+	resp, err := c.get(ctx, hc, path)
 	if err != nil {
-		return nil, media.RedactErr(err)
+		return nil, err
 	}
 	if resp.StatusCode == http.StatusOK {
 		return resp, nil
@@ -252,7 +274,7 @@ func (c *Client) Detail(ctx context.Context, key string) (*media.Detail, error) 
 	var body struct {
 		MediaContainer struct{ Metadata []metadata }
 	}
-	if err := c.getJSON(ctx, c.http, "/library/metadata/"+url.PathEscape(key)+"?includeExtras=1", &body); err != nil {
+	if err := c.getJSON(ctx, c.http, "/library/metadata/"+url.PathEscape(key)+"?includeExtras=1&includeMarkers=1", &body); err != nil {
 		return nil, err
 	}
 	if len(body.MediaContainer.Metadata) == 0 {
@@ -279,7 +301,7 @@ func (c *Client) Report(ctx context.Context, key string, s media.PlaybackState, 
 }
 
 func (c *Client) Stream(path string) media.Stream {
-	return media.Stream{URL: c.serverURL + path, Headers: []string{
+	return media.Stream{URL: c.Route().URL + path, Headers: []string{
 		"X-Plex-Token: " + c.token,
 		"X-Plex-Client-Identifier: " + clientIdentifier,
 	}}

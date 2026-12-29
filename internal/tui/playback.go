@@ -205,6 +205,7 @@ func (m *Model) start(d *media.Detail, at time.Duration, trailer bool) tea.Cmd {
 	f := player.File{Stream: m.backend.Stream(v.PartKey), Title: m.np.label(), Start: at}
 	if !trailer {
 		m.chooseTracks(&f, d)
+		f.Skips = m.skips(d)
 	}
 	p := m.player
 	cmds = append(cmds, func() tea.Msg {
@@ -214,6 +215,29 @@ func (m *Model) start(d *media.Detail, at time.Duration, trailer bool) tea.Cmd {
 		return nil
 	})
 	return tea.Batch(cmds...)
+}
+
+// skips are the intro and credits to offer to skip, or to skip.
+func (m *Model) skips(d *media.Detail) []player.Skip {
+	if m.cfg.SkipIntros == "off" {
+		return nil
+	}
+	_, more := m.neighbour(d.Item, 1)
+	more = more && config.On(m.cfg.Autoplay)
+	var out []player.Skip
+	for _, k := range d.Markers {
+		s := player.Skip{Name: "the intro", From: k.Start, To: k.End, Auto: m.cfg.SkipIntros == "auto"}
+		if k.Credits {
+			s.Name = "the credits"
+		}
+		if k.Final {
+			// Skipping these ends the file, and starts the next one. When
+			// there's none, mpv would close on the last shot: ask.
+			s.To, s.Auto = max(k.End, d.Duration), s.Auto && more
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 func (m *Model) applyPlayErr(msg playErrMsg) tea.Cmd {
@@ -286,6 +310,10 @@ func (m *Model) playbackKey(k string) (tea.Cmd, bool) {
 		err = m.player.AddVolume(-5)
 	case "m":
 		err = m.player.ToggleMute()
+	case "S":
+		if !m.player.Skip() {
+			m.say("nothing to skip right now")
+		}
 	case "x":
 		if m.np == nil {
 			return nil, true
@@ -294,20 +322,10 @@ func (m *Model) playbackKey(k string) (tea.Cmd, bool) {
 		m.np = nil
 		m.playID++ // forget anything about to start
 		return cmd, true
-	case "n", "p":
-		if m.np == nil {
-			return nil, true
-		}
-		delta := 1
-		if k == "p" {
-			delta = -1
-		}
-		next, ok := m.neighbour(m.np.item, delta)
-		if !ok {
-			m.say("no other episode that way")
-			return nil, true
-		}
-		return m.play(next.Key, resumeAuto), true
+	case "n":
+		return m.step(1), true
+	case "p":
+		return m.step(-1), true
 	default:
 		return nil, false
 	}
@@ -315,6 +333,20 @@ func (m *Model) playbackKey(k string) (tea.Cmd, bool) {
 		m.fail(err)
 	}
 	return nil, true
+}
+
+// step plays the next or the previous episode.
+func (m *Model) step(delta int) tea.Cmd {
+	if m.np == nil {
+		return nil
+	}
+	next, ok := m.neighbour(m.np.item, delta)
+	if !ok {
+		m.say("no other episode that way")
+		m.player.Show("No other episode that way") // it may have been asked for there
+		return nil
+	}
+	return m.play(next.Key, resumeAuto)
 }
 
 // --- telling the server ---

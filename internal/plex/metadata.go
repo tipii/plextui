@@ -1,7 +1,9 @@
 package plex
 
 import (
+	"cmp"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -76,7 +78,13 @@ type metadata struct {
 	Director        tagList `json:"Director"`
 	Writer          tagList `json:"Writer"`
 	Role            tagList `json:"Role"`
-	Media           []struct {
+	Marker          []struct {
+		Type  string `json:"type"`
+		Start int64  `json:"startTimeOffset"`
+		End   int64  `json:"endTimeOffset"`
+		Final flag   `json:"final"`
+	} `json:"Marker"`
+	Media []struct {
 		VideoResolution string  `json:"videoResolution"`
 		VideoCodec      string  `json:"videoCodec"`
 		AudioCodec      string  `json:"audioCodec"`
@@ -149,6 +157,12 @@ func (m metadata) detail() *media.Detail {
 		}
 		d.Versions = append(d.Versions, ver)
 	}
+	for _, k := range m.Marker {
+		if k.Type == "intro" || k.Type == "credits" {
+			d.Markers = append(d.Markers, media.Marker{Credits: k.Type == "credits", Start: ms(k.Start), End: ms(k.End), Final: bool(k.Final)})
+		}
+	}
+	slices.SortFunc(d.Markers, func(a, b media.Marker) int { return cmp.Compare(a.Start, b.Start) })
 	// The primary extra is given as a path, /library/metadata/<key>.
 	d.Trailer = m.PrimaryExtraKey[strings.LastIndex(m.PrimaryExtraKey, "/")+1:]
 	for _, x := range m.Extras.Metadata {

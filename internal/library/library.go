@@ -380,12 +380,12 @@ func (l *Library) NextUp(showKey string) (media.Item, bool) {
 
 // Dir is where one account's snapshots of one server live. The account
 // matters: watch state is per user.
-func Dir(serverURL, token string) (string, error) {
+func Dir(server, token string) (string, error) {
 	base, err := os.UserCacheDir()
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256([]byte(serverURL + "|" + token))
+	sum := sha256.Sum256([]byte(server + "|" + token))
 	return filepath.Join(base, "plextui", hex.EncodeToString(sum[:8])), nil
 }
 

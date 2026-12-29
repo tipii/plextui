@@ -39,9 +39,19 @@ type Item struct {
 	Show             string
 	Season, Index    int
 
+	Markers []Marker
+
 	Views  int
 	Offset int64 // ms
 	Viewed int64
+}
+
+// Marker is an intro or credits, in ms.
+type Marker struct {
+	Type  string `json:"type"`
+	Start int64  `json:"startTimeOffset"`
+	End   int64  `json:"endTimeOffset"`
+	Final bool   `json:"final,omitempty"`
 }
 
 // Length is how long every file plays.
@@ -82,7 +92,8 @@ func New() *Server {
 		for season := range 3 {
 			for ep := range 6 {
 				it := &Item{Key: fmt.Sprintf("%d0%d%d", i+1, season+1, ep+1), Type: "episode", Title: fmt.Sprintf("Chapter %d", season*6+ep+1),
-					Show: show, Season: season + 1, Index: ep + 1, Res: "1080", Added: now - int64(90-30*season)*86400 + int64(ep), Year: 2012 + season}
+					Show: show, Season: season + 1, Index: ep + 1, Res: "1080", Added: now - int64(90-30*season)*86400 + int64(ep), Year: 2012 + season,
+					Markers: []Marker{{"credits", 17000, 20000, true}, {"intro", 2000, 9000, false}}}
 				if i == 0 && (season == 0 || ep < 2 && season == 1) {
 					it.Views, it.Viewed = 1, now-int64(7200-60*(season*6+ep))
 				}
@@ -199,7 +210,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		send(object{"Metadata": []object{s.meta(it, true)}})
+		o := s.meta(it, true)
+		if q.Get("includeMarkers") == "1" && len(it.Markers) > 0 {
+			o["Marker"] = it.Markers
+		}
+		send(object{"Metadata": []object{o}})
 	case path == "/:/timeline":
 		s.timeline(q.Get("ratingKey"), q.Get("state"), q.Get("time"))
 	case path == "/:/scrobble", path == "/:/unscrobble":

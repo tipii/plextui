@@ -422,6 +422,9 @@ func (m *Model) playingView() string {
 	} else if st.Volume != 100 {
 		info += fmt.Sprintf("  vol %.0f%%", st.Volume)
 	}
+	if st.Skip != "" {
+		info += "  S: skip " + st.Skip
+	}
 	name := ansi.Truncate("▶ "+textutil.SafeText(m.np.label()), max(m.width-lipgloss.Width(info), 10), "…")
 	done := min(int(float64(m.width)*float64(st.Position)/float64(st.Duration)), m.width)
 	return playStyle.Render(name+info) + "\n" + accentStyle.Render(strings.Repeat("━", max(done, 0))) +

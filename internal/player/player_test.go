@@ -125,3 +125,96 @@ func TestLanguages(t *testing.T) {
 	play(2, File{Audio: 1, SubLangs: []string{"fr"}}, "fre", "") // spoken already
 	play(3, File{Audio: 2, SubLangs: []string{"de"}, Subtitles: []Subtitle{{URL: srt, Title: "Deutsch", Language: "ger", Select: true}}}, "eng", "ger")
 }
+
+// at waits for a position past from, and fails if it's past to as well.
+func at(t *testing.T, p *Player, what string, from, to time.Duration) {
+	t.Helper()
+	if s := wait(t, p, what, func(s State) bool { return s.Position >= from }); s.Position > to {
+		t.Errorf("%s: at %v, want %v to %v", what, s.Position, from, to)
+	}
+}
+
+func TestSkip(t *testing.T) {
+	t.Parallel()
+	p, file := setup(t)
+	f := file("100", 1500*time.Millisecond)
+	f.Skips = []Skip{{Name: "the intro", From: 2 * time.Second, To: 9 * time.Second}, {Name: "the credits", From: 17 * time.Second, To: plextest.Length}}
+	if err := p.Play(1, f); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, p, "playback", func(s State) bool { return s.Position > 0 })
+	_ = p.command("keypress", "S") // a screenshot, still
+	if p.Skip() {
+		t.Error("skipped before there was anything to")
+	}
+	wait(t, p, "the offer", func(s State) bool { return s.Skip == "the intro" })
+	_ = p.command("keypress", "S")
+	at(t, p, "after the intro", 8900*time.Millisecond, 11*time.Second)
+	if s := p.State(); s.Skip != "" {
+		t.Errorf("still offers to skip %s", s.Skip)
+	}
+	_ = p.command("seek", 3, "absolute") // gone back
+	wait(t, p, "the second offer", func(s State) bool { return s.Skip == "the intro" })
+	_ = p.command("seek", 12, "absolute") // left without skipping
+	wait(t, p, "the offer to end", func(s State) bool { return s.Skip == "" && s.Position >= 12*time.Second })
+	_ = p.command("seek", 17, "absolute")
+	wait(t, p, "the credits", func(s State) bool { return s.Skip == "the credits" })
+	if !p.Skip() {
+		t.Error("couldn't skip the credits")
+	}
+	if s := wait(t, p, "the end", func(s State) bool { return s.End != NotEnded }); s.End != Finished {
+		t.Errorf("skipping to the end gave %+v", s)
+	}
+
+	// The next file has nothing of the last one's.
+	if err := p.Play(2, file("101", 3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	wait(t, p, "the next file", func(s State) bool { return s.ID == 2 && s.Position > 3500*time.Millisecond })
+	if s := p.State(); s.Skip != "" || p.Skip() {
+		t.Errorf("another file's intro is on offer: %+v", s)
+	}
+
+	f = file("102", time.Second)
+	f.Skips = []Skip{{Name: "the intro", From: 2 * time.Second, To: 9 * time.Second, Auto: true}}
+	for id := 3; id < 5; id++ { // the same File twice: once each time
+		if err := p.Play(id, f); err != nil {
+			t.Fatal(err)
+		}
+		wait(t, p, "file", func(s State) bool { return s.ID == id && s.Position > 0 })
+		at(t, p, "after skipping by itself", 3*time.Second, 11*time.Second)
+		if s := p.State(); s.Position < 8900*time.Millisecond || s.Skip != "" {
+			t.Errorf("not skipped by itself: %+v", s)
+		}
+	}
+	wait(t, p, "a moment", func(s State) bool { return s.Position > 9500*time.Millisecond })
+	_ = p.command("seek", 3, "absolute")
+	wait(t, p, "being let back in", func(s State) bool { return s.Skip == "the intro" })
+}
+
+// Keys pressed in mpv's window.
+func TestSteps(t *testing.T) {
+	t.Parallel()
+	p, file := setup(t)
+	for id := range 2 { // in a second mpv too
+		if err := p.Play(id+1, file("100", 0)); err != nil {
+			t.Fatal(err)
+		}
+		wait(t, p, "playback", func(s State) bool { return s.ID == id+1 && s.Position > 0 })
+		for key, want := range map[string]int{"n": 1, ">": 1, "NEXT": 1, "p": -1, "<": -1, "PREV": -1} {
+			_ = p.command("keypress", key)
+			select {
+			case got := <-p.Steps():
+				if got != want {
+					t.Errorf("%s asked for %d, want %d", key, got, want)
+				}
+			case <-time.After(5 * time.Second):
+				t.Errorf("%s did nothing", key)
+			}
+		}
+		if s := p.State(); s.Paused || s.End != NotEnded {
+			t.Errorf("mpv acted on the keys as well: %+v", s)
+		}
+		p.Stop()
+	}
+}

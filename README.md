@@ -16,10 +16,11 @@ plextui --import-plexctl     # or take the server and token from ~/.plexctl.yaml
 
 Signing in happens on plex.tv, in your browser; over SSH, open the link it
 shows on any device. Then pick a server, your own or one shared with you.
-plextui saves the best address that answers (local, else remote, else Plex's
-relay) and that server's token. If the address stops working, because you're
-away from home or the server moved, sign in again. You can also type a server
-and token in the settings screen.
+plextui saves that server's token and all its addresses, and uses the best one
+that answers: local, else remote, else Plex's relay. It moves between them by
+itself when you leave home or come back. If none answers any more because the
+server has moved, sign in again. You can also type a server and token in the
+settings screen; then that address is the only one used.
 
 To try it without a Plex server, run `go run ./internal/plextest/demo` and
 start plextui in another terminal with the line it prints.
@@ -67,9 +68,19 @@ everything, including genres.
 | `t` | play the trailer |
 | `space` `<` `>` | pause, back / forward 10s |
 | `n` / `p` | next / previous episode |
+| `S` | skip the intro or credits |
 | `+` `-` `m` `x` | volume, mute, stop |
 | `,` | settings |
 | `ctrl+q` | quit |
+
+In mpv's window its own keys apply, plus `n` or `>` for the next episode, `p`
+or `<` for the previous one (so `space` pauses, not `p`), and `S` while there's
+something to skip. Bindings in your `input.conf` win over these.
+
+Intros and credits can be skipped where the server has found them, which needs
+its owner to have Plex Pass. mpv says so when one starts. With `skip_intros =
+"auto"` they're skipped without asking, except the end credits when no episode
+follows. Go back into one to watch it after all.
 
 ## Configuration
 
@@ -79,7 +90,9 @@ everything, including genres.
 | Key | Values |
 | --- | --- |
 | `server_url`, `plex_token` | required |
+| `server_id`, `server_addresses`, `server_relays` | written by signing in; ignored if `server_url` isn't one of them |
 | `home` | `home` (default) or `library` |
+| `skip_intros` | `ask` (default), `auto` or `off`; credits too |
 | `images`, `autoplay`, `report_playback` | `true` (default) or `false` |
 | `audio_lang` | `original`, or codes in order, e.g. `fr,en` |
 | `sub_lang` | codes in order, e.g. `fr,en` |

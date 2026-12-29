@@ -30,6 +30,7 @@ var helpSections = []struct {
 	}},
 	{"Playback", []binding{
 		{"space", "pause / resume"}, {"< >", "back / forward 10s"}, {"p n", "previous / next episode"},
+		{"S", "skip the intro or credits"},
 		{"- +", "volume"}, {"m", "mute"}, {"x", "stop"},
 	}},
 	{"App", []binding{

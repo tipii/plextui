@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -14,6 +15,12 @@ import (
 type Config struct {
 	// ServerURL is the Plex server, e.g. http://192.168.1.10:32400.
 	ServerURL string `toml:"server_url"`
+	// ServerID, ServerAddresses and ServerRelays are written by signing in:
+	// what the server calls itself, and everywhere it may be found, best
+	// first. Relays go through Plex's servers. See Roams.
+	ServerID        string   `toml:"server_id,omitempty"`
+	ServerAddresses []string `toml:"server_addresses,omitempty"`
+	ServerRelays    []string `toml:"server_relays,omitempty"`
 	// PlexToken is the X-Plex-Token of the account to watch as.
 	PlexToken string `toml:"plex_token,omitempty"`
 	// Home is the opening screen: "home" (default) or "library".
@@ -25,6 +32,9 @@ type Config struct {
 	// ReportPlayback saves progress and watched state on the server. On
 	// unless set to false.
 	ReportPlayback *bool `toml:"report_playback,omitempty"`
+	// SkipIntros is what to do about intros and credits: "ask" (default),
+	// "auto" to skip them, or "off".
+	SkipIntros string `toml:"skip_intros,omitempty"`
 	// AudioLang is the audio to play: "original", or language codes, best
 	// first ("fr,en"). Empty leaves it to mpv.
 	AudioLang string `toml:"audio_lang,omitempty"`
@@ -141,6 +151,22 @@ func Load() (Config, error) {
 // FromEnv reports whether PLEXTUI_* variables set the server or token.
 // They will again at the next start, whatever is saved meanwhile.
 func (c Config) FromEnv() bool { return len(c.overrides) > 0 }
+
+// Roams reports whether the server can be looked for at the addresses from
+// signing in. Not once server_url is set to anything else, by hand or in
+// the environment: then that's the one to use.
+func (c Config) Roams() bool {
+	return c.ServerID != "" && (slices.Contains(c.ServerAddresses, c.ServerURL) || slices.Contains(c.ServerRelays, c.ServerURL))
+}
+
+// ServerKey names the server for what's kept on disk about it. It stays
+// the same wherever the server is found.
+func (c Config) ServerKey() string {
+	if c.Roams() {
+		return c.ServerID
+	}
+	return c.ServerURL
+}
 
 // On reads an on-by-default switch.
 func On(b *bool) bool { return b == nil || *b }

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tipii/plextui/internal/media"
 	"github.com/tipii/plextui/internal/plextest"
 )
 
@@ -95,16 +96,16 @@ func TestServers(t *testing.T) {
 }
 
 func TestRoutes(t *testing.T) {
-	s := Server{plainLAN: true, conns: []connection{
+	conns := []connection{
 		{URI: "https://relay:8443", Relay: true},
 		{URI: "https://remote:32400", Address: "203.0.113.5", Port: 32400},
 		{URI: "http://remote:32400", Address: "203.0.113.5", Port: 32400},
 		{URI: "https://local:32400", Address: "192.168.1.10", Port: 32400, Local: true},
-	}}
-	check := func(want ...string) {
+	}
+	check := func(plainLAN bool, want ...string) {
 		t.Helper()
 		var got []string
-		for _, r := range s.routes() {
+		for _, r := range routes(conns, plainLAN) {
 			got = append(got, r.URL)
 			if r.Relay != strings.Contains(r.URL, "relay") {
 				t.Errorf("%s: relay = %v", r.URL, r.Relay)
@@ -114,9 +115,9 @@ func TestRoutes(t *testing.T) {
 			t.Errorf("routes = %v, want %v", got, want)
 		}
 	}
-	check("https://local:32400", "http://192.168.1.10:32400", "https://remote:32400", "https://relay:8443")
-	s.plainLAN = false // away from home
-	check("https://local:32400", "https://remote:32400", "https://relay:8443")
+	check(true, "https://local:32400", "http://192.168.1.10:32400", "https://remote:32400", "https://relay:8443")
+	// Away from home.
+	check(false, "https://local:32400", "https://remote:32400", "https://relay:8443")
 }
 
 func lan(t *testing.T, raw string) connection {
@@ -147,10 +148,10 @@ func TestReach(t *testing.T) {
 
 	// The local addresses are dead and someone else's; the remote one works.
 	remote := connection{URI: rh.URL}
-	s := Server{Name: "Demo", Token: plextest.Token, id: plextest.ID, plainLAN: true,
-		conns: []connection{{URI: "https://127.0.0.1:1", Relay: true}, remote, lan(t, dead), lan(t, sh.URL)}}
+	s := Server{Name: "Demo", Token: plextest.Token, ID: plextest.ID,
+		Routes: routes([]connection{{URI: "https://127.0.0.1:1", Relay: true}, remote, lan(t, dead), lan(t, sh.URL)}, true)}
 	route, err := s.Reach(ctx)
-	if err != nil || route != (Route{URL: rh.URL}) {
+	if err != nil || route != (media.Route{URL: rh.URL}) {
 		t.Errorf("Reach = %+v, %v", route, err)
 	}
 	if n := stranger.Requests["/identity"]; n != 1 || len(stranger.Requests) != 1 {
@@ -166,7 +167,7 @@ func TestReach(t *testing.T) {
 	if _, err := s.Reach(ctx); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Errorf("a refused token: %v", err)
 	}
-	s.conns = s.conns[2:]
+	s.Routes = routes([]connection{lan(t, dead), lan(t, sh.URL)}, true)
 	if _, err := s.Reach(ctx); err == nil || !strings.Contains(err.Error(), "didn't answer") {
 		t.Errorf("nothing answering: %v", err)
 	}

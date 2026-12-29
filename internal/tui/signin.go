@@ -12,8 +12,8 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/tipii/plextui/internal/config"
 	"github.com/tipii/plextui/internal/detach"
+	"github.com/tipii/plextui/internal/media"
 	"github.com/tipii/plextui/internal/plex"
 	"github.com/tipii/plextui/internal/textutil"
 )
@@ -46,7 +46,7 @@ type (
 	reachedMsg struct {
 		of     *signInModal
 		server plex.Server
-		route  plex.Route
+		route  media.Route
 		err    error
 	}
 )
@@ -117,7 +117,15 @@ func (m *Model) applyReached(msg reachedMsg) tea.Cmd {
 		return nil // the list is still there, to try again or another
 	}
 	d.close(m)
-	m.cfg.ServerURL, m.cfg.PlexToken = config.NormalizeServerURL(msg.route.URL), msg.server.Token
+	m.cfg.ServerURL, m.cfg.PlexToken = msg.route.URL, msg.server.Token
+	m.cfg.ServerID, m.cfg.ServerAddresses, m.cfg.ServerRelays = msg.server.ID, nil, nil
+	for _, r := range msg.server.Routes {
+		if r.Relay {
+			m.cfg.ServerRelays = append(m.cfg.ServerRelays, r.URL)
+		} else {
+			m.cfg.ServerAddresses = append(m.cfg.ServerAddresses, r.URL)
+		}
+	}
 	if m.screen == screenSettings {
 		m.screen = m.back
 	}
@@ -130,7 +138,9 @@ func (m *Model) applyReached(msg reachedMsg) tea.Cmd {
 		m.say("connected to %s", name)
 	}
 	m.saveConfig()
-	return m.reconnect()
+	cmd := m.reconnect()
+	m.route = msg.route // known, and said, already
+	return cmd
 }
 
 func (d *signInModal) close(m *Model) {

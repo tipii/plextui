@@ -11,6 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/tipii/plextui/internal/config"
+	"github.com/tipii/plextui/internal/media"
 	"github.com/tipii/plextui/internal/plex"
 	"github.com/tipii/plextui/internal/plextest"
 )
@@ -105,7 +106,7 @@ func TestSignInCancelledOrFailed(t *testing.T) {
 		t.Error("still asking plex.tv after esc")
 	}
 	// An answer that was already on its way changes nothing.
-	a.send(reachedMsg{of: d, server: plex.Server{Name: "Late", Token: "t"}, route: plex.Route{URL: h.URL}})
+	a.send(reachedMsg{of: d, server: plex.Server{Name: "Late", Token: "t"}, route: media.Route{URL: h.URL}})
 	if a.m.cfg.IsValid() || a.m.modal != nil {
 		t.Error("a cancelled sign-in went through")
 	}
@@ -145,4 +146,43 @@ func TestSignInFits(t *testing.T) {
 			}
 		}
 	}
+}
+
+// Signed in at one address, the server is found at another: at the next
+// start and while running, with the same copy of the library.
+func TestServerMoves(t *testing.T) {
+	srv := plextest.New()
+	home, away := httptest.NewServer(srv), httptest.NewServer(srv)
+	defer home.Close()
+	defer away.Close()
+	res := resource(t, "Demo", home.URL)
+	res.Connections = append(res.Connections, resource(t, "Demo", away.URL).Connections...)
+	a, _ := signIn(t, &plextest.Account{SignedIn: true, Resources: []plextest.Resource{res}})
+	a.press("enter")
+	a.synced()
+	if a.m.cfg.ServerURL != home.URL || a.m.route.URL != home.URL {
+		t.Errorf("signed in at %s, found at %s", a.m.cfg.ServerURL, a.m.route.URL)
+	}
+	dir := a.m.dir
+
+	home.Close()
+	a.run(a.m.check())
+	a.until("the move", func() bool { return a.m.route.URL == away.URL })
+	if a.m.connErr != nil || a.m.dir != dir || len(a.m.libs) != 2 {
+		t.Errorf("after moving: %v, %d libraries in %s", a.m.connErr, len(a.m.libs), a.m.dir)
+	}
+	a.press(",")
+	a.wants("Connected at        " + away.URL)
+	a.m.Shutdown()
+
+	cfg, _ := config.Load()
+	b := launchWith(t, cfg)
+	if len(b.m.libs) != 2 {
+		t.Error("the saved libraries weren't shown at the next start")
+	}
+	b.synced()
+	if b.m.route.URL != away.URL || b.m.dir != dir {
+		t.Errorf("next start: at %s, in %s", b.m.route.URL, b.m.dir)
+	}
+	b.m.Shutdown()
 }

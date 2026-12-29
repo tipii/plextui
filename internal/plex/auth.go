@@ -31,12 +31,17 @@ const (
 	plexTV       = "https://plex.tv"
 	signInPage   = "https://app.plex.tv/auth#?"
 	probeTimeout = 5 * time.Second
+	// patience is how long a better address may still take once another
+	// has answered. Away from home the local ones never do.
+	patience = time.Second
 	// maxFailures is how many polls in a row may fail before Wait gives up.
 	maxFailures = 10
 )
 
 // ErrPinExpired means nobody signed in in time.
 var ErrPinExpired = errors.New("the sign-in link expired before it was used")
+
+var errNowhere = errors.New("it didn't answer at any address Plex has for it")
 
 // Auth talks to plex.tv.
 type Auth struct {
@@ -151,12 +156,10 @@ type Server struct {
 	Online bool
 	// Token is for this server.
 	Token string
-
-	id string
-	// plainLAN allows unencrypted requests to its local addresses: we're
-	// on the same network, and it doesn't insist on encryption.
-	plainLAN bool
-	conns    []connection
+	// ID is what the server calls itself, whatever its address.
+	ID string
+	// Routes are the addresses worth trying, best first.
+	Routes []media.Route
 }
 
 type connection struct {
@@ -191,8 +194,11 @@ func (a *Auth) Servers(ctx context.Context, token string) ([]Server, error) {
 		if !slices.Contains(strings.Split(r.Provides, ","), "server") || r.AccessToken == "" {
 			continue
 		}
-		s := Server{Name: r.Name, Online: r.Presence, Token: r.AccessToken, id: r.ClientIdentifier,
-			plainLAN: r.PublicAddressMatches && !r.HTTPSRequired, conns: r.Connections}
+		// Its local addresses will do unencrypted if we're on the same
+		// network, and it doesn't insist.
+		plainLAN := r.PublicAddressMatches && !r.HTTPSRequired
+		s := Server{Name: r.Name, Online: r.Presence, Token: r.AccessToken, ID: r.ClientIdentifier,
+			Routes: routes(r.Connections, plainLAN)}
 		if !r.Owned {
 			s.Owner = cmp.Or(r.SourceTitle, "someone else")
 		}
@@ -214,42 +220,36 @@ func (a *Auth) Servers(ctx context.Context, token string) ([]Server, error) {
 	return out, nil
 }
 
-// Route is a working address of a server.
-type Route struct {
-	URL string
-	// Relay means it goes through Plex's servers, which limit the bitrate.
-	Relay bool
-}
-
-// routes are the addresses worth trying, best first: local, local without
-// encryption where that's fine, remote, relayed. The token would cross the
-// internet in the clear on a remote http address, so those are left out.
-func (s Server) routes() []Route {
-	var out []Route
+// routes puts the best connections first: local, local without encryption
+// where that's fine, remote, relayed. The token would cross the internet in
+// the clear on a remote http address, so those are left out.
+func routes(conns []connection, plainLAN bool) []media.Route {
+	var out []media.Route
 	add := func(u string, relay bool) {
-		if u != "" && !slices.ContainsFunc(out, func(r Route) bool { return r.URL == u }) {
-			out = append(out, Route{u, relay})
+		u = strings.TrimRight(u, "/")
+		if u != "" && !slices.ContainsFunc(out, func(r media.Route) bool { return r.URL == u }) {
+			out = append(out, media.Route{URL: u, Relay: relay})
 		}
 	}
 	secure := func(c connection) bool { return strings.HasPrefix(c.URI, "https://") }
-	for _, c := range s.conns {
+	for _, c := range conns {
 		if c.Local && !c.Relay && secure(c) {
 			add(c.URI, false)
 		}
 	}
-	if s.plainLAN {
-		for _, c := range s.conns {
+	if plainLAN {
+		for _, c := range conns {
 			if c.Local && !c.Relay && c.Address != "" {
 				add("http://"+net.JoinHostPort(c.Address, strconv.Itoa(c.Port)), false)
 			}
 		}
 	}
-	for _, c := range s.conns {
+	for _, c := range conns {
 		if !c.Local && !c.Relay && secure(c) {
 			add(c.URI, false)
 		}
 	}
-	for _, c := range s.conns {
+	for _, c := range conns {
 		if c.Relay && secure(c) {
 			add(c.URI, true)
 		}
@@ -259,25 +259,43 @@ func (s Server) routes() []Route {
 
 // Reach finds the best address that answers, and checks that the server
 // takes our token there.
-func (s Server) Reach(ctx context.Context) (Route, error) {
-	routes := s.routes()
+func (s Server) Reach(ctx context.Context) (media.Route, error) {
 	probing, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	answers := make([]chan bool, len(routes))
-	for i, r := range routes {
-		answers[i] = make(chan bool, 1)
-		go func() { answers[i] <- s.isAt(probing, r.URL) }()
+	type answer struct {
+		route int
+		found bool
 	}
-	err := errors.New("it didn't answer at any address Plex has for it")
-	for i, r := range routes {
-		if !<-answers[i] {
+	answers := make(chan answer, len(s.Routes))
+	for i, r := range s.Routes {
+		go func() { answers <- answer{i, s.isAt(probing, r.URL)} }()
+	}
+	known, found := make([]bool, len(s.Routes)), make([]bool, len(s.Routes))
+	var enough <-chan time.Time
+	err := errNowhere
+	for i, late := 0, false; i < len(s.Routes); {
+		switch {
+		case found[i]:
+			if _, err = New(s.Routes[i].URL, s.Token).ServerName(ctx); err == nil {
+				return s.Routes[i], nil
+			}
+			i++
+			continue
+		case known[i] || late:
+			i++
 			continue
 		}
-		if _, err = New(r.URL, s.Token).ServerName(ctx); err == nil {
-			return r, nil
+		select {
+		case a := <-answers:
+			known[a.route], found[a.route] = true, a.found
+			if a.found && enough == nil {
+				enough = time.After(patience)
+			}
+		case <-enough:
+			late = true
 		}
 	}
-	return Route{}, err
+	return media.Route{}, err
 }
 
 // probeHTTP doesn't follow redirects: the address itself has to work.
@@ -303,5 +321,5 @@ func (s Server) isAt(ctx context.Context, addr string) bool {
 		}
 	}
 	err = json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&body)
-	return err == nil && resp.StatusCode == http.StatusOK && s.id != "" && body.MediaContainer.MachineIdentifier == s.id
+	return err == nil && resp.StatusCode == http.StatusOK && s.ID != "" && body.MediaContainer.MachineIdentifier == s.ID
 }
