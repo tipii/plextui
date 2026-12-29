@@ -250,7 +250,7 @@ func (m *Model) forwardToInput(msg tea.Msg) tea.Cmd {
 		m.settings.field, cmd = m.settings.field.Update(msg)
 		return cmd
 	}
-	return m.art.forward(msg)
+	return nil
 }
 
 func (m *Model) paste(msg tea.PasteMsg) tea.Cmd {

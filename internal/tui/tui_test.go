@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"image"
 	"net/http/httptest"
 	"os"
 	"slices"
@@ -10,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/tipii/plextui/internal/config"
@@ -276,6 +278,31 @@ func TestPlayback(t *testing.T) {
 	if last := log[len(log)-1]; !strings.Contains(last, "stopped") {
 		t.Errorf("quitting left the server with %q", last)
 	}
+}
+
+// The terminal gives its cell size once, whatever is going on just then.
+// A picture drawn for another one leaves bands in its card.
+func TestPicturesKnowTheCellSize(t *testing.T) {
+	a := start(t, plextest.New())
+	a.synced()
+	a.press("1", "/", "e")
+	add := func(path string) artID {
+		id := artID{path, a.m.poster()}
+		a.send(artMsg{id, image.NewRGBA(image.Rect(0, 0, 2, 3))})
+		return id
+	}
+	check := func(id artID, w, h int) {
+		t.Helper()
+		if gotW, gotH := a.m.art.pics[id].CellPixelSize(); gotW != w || gotH != h {
+			t.Errorf("%s is drawn for %dx%d cells, want %dx%d", id.path, gotW, gotH, w, h)
+		}
+	}
+	a.send(uv.CellSizeEvent{Width: 11, Height: 24}) // before there's any picture
+	first := add("first")
+	check(first, 11, 24)
+	a.send(uv.CellSizeEvent{Width: 14, Height: 30}) // zoomed in
+	check(first, 14, 30)
+	check(add("second"), 14, 30)
 }
 
 // Nothing may ever spill past the terminal, whatever its size.

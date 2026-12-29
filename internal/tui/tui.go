@@ -194,7 +194,7 @@ func (m *Model) reconnect() tea.Cmd {
 }
 
 func (m *Model) Init() tea.Cmd {
-	return tea.Batch(tick(), m.waitPlayer(), m.check(), picture.RequestCellSize(), picture.QueryKittySupport())
+	return tea.Batch(tick(), m.waitPlayer(), m.check(), picture.QueryKittySupport())
 }
 
 func tick() tea.Cmd { return tea.Tick(time.Second, func(t time.Time) tea.Msg { return tickMsg(t) }) }
@@ -392,11 +392,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) update(msg tea.Msg) tea.Cmd {
+	if picture.IsPictureMsg(msg) { // whatever is being typed in
+		return m.art.forward(msg)
+	}
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		m.scroll()
-		return m.wantArt()
+		// Another font size changes the cells too.
+		return tea.Batch(m.wantArt(), picture.RequestCellSize())
 	case tea.KeyPressMsg:
 		return tea.Batch(m.key(msg), m.wantArt())
 	case tea.PasteMsg:
@@ -460,10 +464,7 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 	case artMsg, chafaMsg:
 		return m.art.apply(msg)
 	}
-	if m.typing || m.modal != nil || m.settings.editing { // cursor blinks and the like
-		return m.forwardToInput(msg)
-	}
-	return m.art.forward(msg)
+	return m.forwardToInput(msg) // cursor blinks and the like
 }
 
 // Shutdown ends playback and saves, once the interface has closed. It

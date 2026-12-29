@@ -47,6 +47,9 @@ type artStore struct {
 	pics    map[artID]*picture.Model
 	asked   map[artID]time.Time
 	chafa   map[artID]string
+	// term is a picture never drawn. The terminal says once what it can do
+	// and how big its cells are, usually before there's any other to hear.
+	term picture.Model
 
 	mode     picture.PictureMode
 	applied  picture.KittyCapability
@@ -65,7 +68,7 @@ type (
 )
 
 func newArtStore() *artStore {
-	a := &artStore{mode: picture.PictureGlyph}
+	a := &artStore{mode: picture.PictureGlyph, term: picture.New()}
 	a.reset(nil, false)
 	return a
 }
@@ -134,9 +137,13 @@ func (a *artStore) apply(msg tea.Msg) tea.Cmd {
 		// The id is derived from the artwork, so a terminal that still has
 		// an image under it from an earlier run has the right one.
 		h := sha1.Sum(fmt.Appendf(nil, "%s|%v", msg.id.path, msg.id.size))
+		// Drawn for cells of another shape, it wouldn't fill its own.
+		cellW, cellH := a.term.CellPixelSize()
 		p := picture.NewWithConfig(picture.Config{
-			KittyID: 256 + (int(h[0])<<16|int(h[1])<<8|int(h[2]))%(1<<24-256),
-			Fit:     picture.FitCover,
+			KittyID:         256 + (int(h[0])<<16|int(h[1])<<8|int(h[2]))%(1<<24-256),
+			Fit:             picture.FitCover,
+			CellPixelWidth:  cellW,
+			CellPixelHeight: cellH,
 		})
 		p.SetSize(msg.id.size.w, msg.id.size.h)
 		a.pics[msg.id] = &p
@@ -188,12 +195,10 @@ func (a *artStore) capability() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-// forward passes on the messages pictures send themselves.
+// forward passes on the messages pictures send themselves, and what the
+// terminal says about itself.
 func (a *artStore) forward(msg tea.Msg) tea.Cmd {
-	if !picture.IsPictureMsg(msg) {
-		return nil
-	}
-	var cmds []tea.Cmd
+	cmds := []tea.Cmd{a.term.Update(msg)}
 	for _, p := range a.pics {
 		cmds = append(cmds, p.Update(msg))
 	}
