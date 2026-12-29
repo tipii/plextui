@@ -10,9 +10,16 @@ Needs [mpv](https://mpv.io/), and Go 1.26.8+ to build.
 
 ```bash
 make install                 # to ~/.local/bin
-plextui --import-plexctl     # first run, taking the server and token from ~/.plexctl.yaml
-plextui                      # or type them in the settings screen
+plextui                      # press enter on "Sign in with Plex"
+plextui --import-plexctl     # or take the server and token from ~/.plexctl.yaml
 ```
+
+Signing in happens on plex.tv, in your browser; over SSH, open the link it
+shows on any device. Then pick a server, your own or one shared with you.
+plextui saves the best address that answers (local, else remote, else Plex's
+relay) and that server's token. If the address stops working, because you're
+away from home or the server moved, sign in again. You can also type a server
+and token in the settings screen.
 
 To try it without a Plex server, run `go run ./internal/plextest/demo` and
 start plextui in another terminal with the line it prints.
@@ -93,7 +100,7 @@ half-blocks.
 
 ```
 cmd/plextui/        entrypoint
-internal/plex/      Plex HTTP client (hand-written, no SDK)
+internal/plex/      Plex HTTP client and sign-in (hand-written, no SDK)
 internal/library/   the local copy: sync, filters, sorting, search, home rows
 internal/player/    mpv over its JSON IPC socket
 internal/tui/       the interface

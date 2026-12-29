@@ -8,6 +8,7 @@
 //   - playback.go  playing and reporting to the server
 //   - modals.go    filters, sorting, search, info, help and prompts
 //   - settings.go  the settings screen
+//   - signin.go    signing in to Plex through the browser
 //   - art.go       posters
 //
 // Everything shown comes from the library snapshots, which only Update
@@ -51,6 +52,7 @@ const (
 type Model struct {
 	cfg     config.Config
 	connect func(config.Config) media.Backend
+	auth    *plex.Auth
 	backend media.Backend // nil until configured
 	player  *player.Player
 	reports *reporter
@@ -130,7 +132,7 @@ type (
 
 // New builds the interface. connect makes a backend from a valid config.
 func New(cfg config.Config, p *player.Player, connect func(config.Config) media.Backend) *Model {
-	m := &Model{cfg: cfg, connect: connect, player: p, reports: newReporter(),
+	m := &Model{cfg: cfg, connect: connect, auth: plex.NewAuth(""), player: p, reports: newReporter(),
 		savedRev: map[string]int{}, frames: []frame{{level: levelLibraries, title: "Libraries"}}, input: textinput.New()}
 	m.input.Prompt = ""
 	m.art = newArtStore()
@@ -173,6 +175,22 @@ func (m *Model) open() {
 	}
 	m.art.reset(m.backend, config.On(m.cfg.Images))
 	m.refresh()
+}
+
+// reconnect moves to another server or account: it ends what's playing on
+// this one and starts over with the current config.
+func (m *Model) reconnect() tea.Cmd {
+	var last tea.Cmd
+	if m.np != nil {
+		last = tea.Batch(m.finish(m.player.State()), m.closePlayer())
+		m.np = nil
+	}
+	m.saving = false
+	if save := m.save(); save != nil {
+		save()
+	}
+	m.open()
+	return tea.Batch(last, m.check())
 }
 
 func (m *Model) Init() tea.Cmd {
@@ -433,6 +451,12 @@ func (m *Model) update(msg tea.Msg) tea.Cmd {
 			im.apply(msg)
 		}
 		return nil
+	case pinMsg:
+		return m.applyPin(msg)
+	case serversMsg:
+		return m.applyServers(msg)
+	case reachedMsg:
+		return m.applyReached(msg)
 	case artMsg, chafaMsg:
 		return m.art.apply(msg)
 	}

@@ -96,7 +96,7 @@ func (m *Model) overlay(bg, box string) string {
 func (m *Model) emptyText() string {
 	switch {
 	case m.backend == nil:
-		return faintStyle.Render("No server set up yet: press , for settings.")
+		return faintStyle.Render("No server set up yet: press , to sign in with Plex.")
 	case m.connErr != nil:
 		return errStyle.Render("Can't reach the server: "+m.connErr.Error()) + "\n\n" +
 			faintStyle.Render("Trying again every minute; R tries now.")

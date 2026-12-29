@@ -138,6 +138,10 @@ func Load() (Config, error) {
 	return c, nil
 }
 
+// FromEnv reports whether PLEXTUI_* variables set the server or token.
+// They will again at the next start, whatever is saved meanwhile.
+func (c Config) FromEnv() bool { return len(c.overrides) > 0 }
+
 // On reads an on-by-default switch.
 func On(b *bool) bool { return b == nil || *b }
 

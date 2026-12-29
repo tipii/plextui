@@ -6,6 +6,7 @@ package plextest
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"fmt"
 	"hash/fnv"
@@ -23,6 +24,9 @@ import (
 )
 
 const Token = "test-token"
+
+// ID is the server's machine identifier.
+const ID = "plextest-server"
 
 // Item is a movie, show, or episode. Episodes point at their show.
 type Item struct {
@@ -55,6 +59,8 @@ type Server struct {
 	Requests  map[string]int // by path
 	Timeline  []string       // "key state ms"
 	Scrobbles []string
+	ID        string   // machine identifier, if not the usual one
+	Tokens    []string // sent along when asking for /identity
 }
 
 func New() *Server {
@@ -153,6 +159,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.Requests[path]++
 	if s.Down {
 		http.Error(w, "down", http.StatusInternalServerError)
+		return
+	}
+	if path == "/identity" { // open to anyone, as on a real server
+		s.Tokens = append(s.Tokens, r.Header.Get("X-Plex-Token"))
+		_ = json.NewEncoder(w).Encode(object{"MediaContainer": object{"machineIdentifier": cmp.Or(s.ID, ID)}})
 		return
 	}
 	// Only the header counts: a token in a URL would be a leak.

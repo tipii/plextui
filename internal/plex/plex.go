@@ -36,6 +36,18 @@ var deviceName = func() string {
 	return "plextui"
 }()
 
+const product = "plextui"
+
+// identify says which app and device is asking, and that we want JSON.
+func identify(req *http.Request) {
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Plex-Client-Identifier", clientIdentifier)
+	req.Header.Set("X-Plex-Product", product)
+	req.Header.Set("X-Plex-Version", version.String())
+	req.Header.Set("X-Plex-Device-Name", deviceName)
+	req.Header.Set("X-Plex-Platform", runtime.GOOS)
+}
+
 // Client talks to one server as one user.
 type Client struct {
 	http *http.Client
@@ -67,13 +79,8 @@ func (c *Client) do(ctx context.Context, hc *http.Client, path string) (*http.Re
 	if err != nil {
 		return nil, media.RedactErr(err)
 	}
-	req.Header.Set("Accept", "application/json")
+	identify(req)
 	req.Header.Set("X-Plex-Token", c.token)
-	req.Header.Set("X-Plex-Client-Identifier", clientIdentifier)
-	req.Header.Set("X-Plex-Product", "plextui")
-	req.Header.Set("X-Plex-Version", version.String())
-	req.Header.Set("X-Plex-Device-Name", deviceName)
-	req.Header.Set("X-Plex-Platform", runtime.GOOS)
 	resp, err := hc.Do(req)
 	if err != nil {
 		return nil, media.RedactErr(err)

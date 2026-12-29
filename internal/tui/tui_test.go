@@ -26,6 +26,7 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("XDG_CONFIG_HOME", dir+"/config")
 	os.Setenv("XDG_CACHE_HOME", dir+"/cache")
+	openBrowser = func(string) {} // nor a real browser
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)
@@ -50,8 +51,12 @@ func start(t *testing.T, srv *plextest.Server) *app {
 func launch(t *testing.T, url string) *app {
 	t.Helper()
 	off := false
-	cfg := config.Config{ServerURL: url, PlexToken: plextest.Token, Home: "library", Images: &off}
-	a := &app{t: t, url: url, msgs: make(chan tea.Msg, 1000),
+	return launchWith(t, config.Config{ServerURL: url, PlexToken: plextest.Token, Home: "library", Images: &off})
+}
+
+func launchWith(t *testing.T, cfg config.Config) *app {
+	t.Helper()
+	a := &app{t: t, url: cfg.ServerURL, msgs: make(chan tea.Msg, 1000),
 		m: New(cfg, player.New("--no-config", "--vo=null", "--ao=null"), Connect)}
 	t.Cleanup(a.m.player.Close)
 	a.run(a.m.Init())

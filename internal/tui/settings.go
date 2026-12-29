@@ -25,12 +25,14 @@ type settings struct {
 type setting struct {
 	name, note string
 	secret     bool
+	signIn     bool // opens the sign-in, and has no value
 	text       func(*config.Config) *string
 	flag       func(*config.Config) **bool
 	cycle      []string // values text takes in turn; the first is the default
 }
 
 var settingList = []setting{
+	{name: "Sign in with Plex", note: "enter opens plex.tv in your browser, then lists your servers", signIn: true},
 	{name: "Server URL", note: "e.g. http://192.168.1.10:32400", text: func(c *config.Config) *string { return &c.ServerURL }},
 	{name: "Plex token", note: "X-Plex-Token; kept in the config file, readable only by you", secret: true,
 		text: func(c *config.Config) *string { return &c.PlexToken }},
@@ -74,6 +76,8 @@ func (m *Model) settingsKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.say("posters cleared")
 	case "enter", "space":
 		switch {
+		case cur.signIn:
+			return m.openSignIn()
 		case cur.flag != nil:
 			p := cur.flag(&m.cfg)
 			v := !config.On(*p)
@@ -135,18 +139,7 @@ func (m *Model) commitSetting(cur setting, v string) tea.Cmd {
 	if m.cfg.ServerURL == before.ServerURL && m.cfg.PlexToken == before.PlexToken {
 		return setArgs
 	}
-	// Another server or account: end what's playing on this one, start over.
-	var last tea.Cmd
-	if m.np != nil {
-		last = tea.Batch(m.finish(m.player.State()), m.closePlayer())
-		m.np = nil
-	}
-	m.saving = false
-	if save := m.save(); save != nil {
-		save()
-	}
-	m.open()
-	return tea.Batch(last, m.check())
+	return m.reconnect()
 }
 
 func (m *Model) settingsView() string {
@@ -161,6 +154,7 @@ func (m *Model) settingsView() string {
 		switch {
 		case i == s.cursor && s.editing:
 			val = s.field.View()
+		case f.signIn:
 		case f.flag != nil:
 			val = "off"
 			if config.On(*f.flag(&m.cfg)) {
